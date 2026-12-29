@@ -1,0 +1,118 @@
+//@version=6
+// GDL Trader · Position Size & R:R Table (Free Open-Source Edition)
+// License: MIT
+// Educational risk-sizing reference: https://gdltrader.com/en/tools/position-size/
+// Note: Theoretical units before broker commissions, spread, swap, or slippage.
+indicator("GDL Position Size & R:R Table", shorttitle="GDL PosSize R:R", overlay=true, max_lines_count=10)
+
+// === Inputs ===
+float  capital    = input.float(10000.0, "Account Capital", minval=1.0, step=500.0, group="Risk Parameters")
+float  riskPct    = input.float(1.0, "Risk per Trade (%)", minval=0.05, maxval=10.0, step=0.25, group="Risk Parameters")
+string direction  = input.string("Long", "Direction", options=["Long", "Short"], group="Trade Setup")
+string slMode     = input.string("ATR Multiple", "Stop Loss Mode", options=["ATR Multiple", "Manual Price"], group="Trade Setup")
+int    atrLen     = input.int(14, "ATR Period", minval=5, maxval=100, group="Trade Setup")
+float  atrMult    = input.float(1.5, "ATR Stop Multiplier", minval=0.2, maxval=10.0, step=0.1, group="Trade Setup")
+float  manualSl   = input.float(0.0, "Manual Stop Price (when Manual)", minval=0.0, group="Trade Setup")
+float  targetRR   = input.float(2.0, "Target R:R Multiple", minval=0.5, maxval=20.0, step=0.25, group="Trade Setup")
+bool   showLines  = input.bool(true, "Draw Entry / SL / TP Lines", group="Display")
+string tableCorner = input.string("Top Right", "Table Position", options=["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group="Display")
+
+// === Global Calculations (non-repainting, always called at top level) ===
+float atrVal = ta.atr(atrLen)
+bool  isLong = direction == "Long"
+float entryPx = close
+
+float fallbackDist = nz(atrVal * atrMult, syminfo.mintick * 10)
+float rawSlDist    = slMode == "Manual Price" and manualSl > 0.0 ? math.abs(entryPx - manualSl) : fallbackDist
+bool  manualValid  = slMode == "Manual Price" and manualSl > 0.0 and ((isLong and manualSl < entryPx) or (not isLong and manualSl > entryPx))
+bool  useManual    = slMode == "Manual Price" and manualValid
+
+float slPrice = useManual ? manualSl : (isLong ? entryPx - fallbackDist : entryPx + fallbackDist)
+float slDist  = math.max(math.abs(entryPx - slPrice), syminfo.mintick)
+
+float tp1 = isLong ? entryPx + slDist * 1.0 : entryPx - slDist * 1.0
+float tpT = isLong ? entryPx + slDist * targetRR : entryPx - slDist * targetRR
+float tp3 = isLong ? entryPx + slDist * 3.0 : entryPx - slDist * 3.0
+
+float riskMoney   = capital * (riskPct / 100.0)
+float pointVal    = syminfo.pointvalue > 0 ? syminfo.pointvalue : 1.0
+float theoUnits   = riskMoney / (slDist * pointVal)
+float slPct       = entryPx > 0 ? (slDist / entryPx) * 100.0 : 0.0
+float slInAtr     = atrVal > 0 ? slDist / atrVal : 0.0
+float slInTicks   = syminfo.mintick > 0 ? slDist / syminfo.mintick : 0.0
+float targetMoney = riskMoney * targetRR
+
+// === Palette ===
+color cBg     = color.new(#0a1420, 8)
+color cBorder = color.new(#e5c158, 55)
+color cHdrBg  = color.new(#102334, 0)
+color cGold   = #ebd074
+color cGreen  = #58d6ad
+color cRed    = #f87171
+color cText   = #e2e8f0
+color cMuted  = #94a3b8
+
+// === Table Position ===
+tblPos = switch tableCorner
+    "Top Left"     => position.top_left
+    "Bottom Right" => position.bottom_right
+    "Bottom Left"  => position.bottom_left
+    => position.top_right
+
+var table hud = na
+var line  lnEntry = na
+var line  lnSl    = na
+var line  lnTp    = na
+
+if barstate.islast
+    if not na(hud)
+        table.delete(hud)
+    hud := table.new(tblPos, 2, 11, bgcolor=cBg, border_color=cBorder, border_width=1, frame_color=cBorder, frame_width=1)
+
+    table.cell(hud, 0, 0, "GDL PosSize & R:R", text_color=cGold, bgcolor=cHdrBg, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 0, direction + " · " + syminfo.ticker, text_color=isLong ? cGreen : cRed, bgcolor=cHdrBg, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 1, "Risk Amount (" + str.tostring(riskPct, "#.##") + "%)", text_color=cMuted, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 1, str.tostring(riskMoney, "#,##0.00"), text_color=cText, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 2, "Est. Units / Contracts", text_color=cMuted, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 2, str.tostring(theoUnits, theoUnits >= 10 ? "#,##0.00" : "#,##0.0000"), text_color=cGold, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 3, "Entry (Ref Close)", text_color=cMuted, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 3, str.tostring(entryPx, format.mintick), text_color=cText, text_size=size.small, text_halign=text.align_right)
+
+    string slNote = slMode == "Manual Price" and not manualValid ? " (ATR fallback)" : ""
+    table.cell(hud, 0, 4, "Stop Loss" + slNote, text_color=cMuted, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 4, str.tostring(slPrice, format.mintick), text_color=cRed, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 5, "SL Distance", text_color=cMuted, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 5, str.tostring(slDist, format.mintick) + " (" + str.tostring(slPct, "#.##") + "%)", text_color=cText, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 6, "SL / ATR(" + str.tostring(atrLen) + ")", text_color=cMuted, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 6, str.tostring(slInAtr, "#.##") + "x · " + str.tostring(slInTicks, "#,##0") + " ticks", text_color=slInAtr < 0.8 ? cRed : cGreen, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 7, "TP 1:1", text_color=cMuted, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 7, str.tostring(tp1, format.mintick), text_color=cGreen, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 8, "Target TP (1:" + str.tostring(targetRR, "#.##") + ")", text_color=cMuted, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 8, str.tostring(tpT, format.mintick) + " (+" + str.tostring(targetMoney, "#,##0.00") + ")", text_color=cGreen, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 9, "TP 1:3", text_color=cMuted, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 9, str.tostring(tp3, format.mintick), text_color=cGreen, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 10, "Note: Excl. fees & slippage", text_color=cMuted, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(hud, 1, 10, "gdltrader.com", text_color=cGold, text_size=size.tiny, text_halign=text.align_right)
+
+    if not na(lnEntry)
+        line.delete(lnEntry)
+    if not na(lnSl)
+        line.delete(lnSl)
+    if not na(lnTp)
+        line.delete(lnTp)
+
+    if showLines
+        int x1 = math.max(0, bar_index - 2)
+        int x2 = bar_index + 12
+        lnEntry := line.new(x1, entryPx, x2, entryPx, color=color.new(cGold, 20), width=1, style=line.style_dashed)
+        lnSl    := line.new(x1, slPrice, x2, slPrice, color=color.new(cRed, 15), width=2, style=line.style_solid)
+        lnTp    := line.new(x1, tpT, x2, tpT, color=color.new(cGreen, 15), width=2, style=line.style_solid)
